@@ -22194,8 +22194,13 @@ void CvUnit::ChangeKillYieldCap(YieldTypes eYield, int iChange)
 bool CvUnit::IsKillYieldEraValid(EraTypes eEra) const
 {
 	VALIDATE_OBJECT
-	CvAssertMsg(eEra >= 0, "eEra is expected to be non-negative (invalid Era)");
+	// Units with no prereq tech (warriors, scouts, brutes) have no era: count them as Ancient.
+	// Indexing with NO_ERA read outside the vector (true on Windows, false on the Mac).
+	if (eEra < 0)
+		eEra = (EraTypes)0;
 	CvAssertMsg(eEra < GC.getNumEraInfos(), "eEra is expected to be within maximum bounds (invalid Era)");
+	if (eEra >= (int)m_bKillYieldEraValid.size())
+		return false;
 	return m_bKillYieldEraValid[eEra];
 }
 void CvUnit::SetKillYieldEraValid(EraTypes eEra, bool bValid)
@@ -22951,7 +22956,9 @@ void CvUnit::setHasPromotion(PromotionTypes eIndex, bool bNewValue)
 		}
 		for (iI = 0; iI < GC.getNumEraInfos(); iI++)
 		{
-			SetKillYieldEraValid((EraTypes)iI, ((thisPromotion.IsKillYieldEraValid(iI)) ? iChange : 0));
+			// Only promotions that list valid eras touch the flags: any other promotion used to clear them.
+			if (thisPromotion.IsKillYieldEraValid(iI))
+				SetKillYieldEraValid((EraTypes)iI, iChange > 0);
 		}
 #endif
 		for(iI = 0; iI < GC.getNumTerrainInfos(); iI++)
