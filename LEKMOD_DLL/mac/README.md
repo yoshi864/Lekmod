@@ -83,10 +83,16 @@ The goal is a Mac game core that plays **exactly** like the Windows DLL, since m
 - **Matrix-50 (quick games):** 25 games covering all 114 LekMod civs (each twice) and every Lekmap map script, at multiplayer settings.
 - **Deity matrix (long games):** the same 25 games at Deity, played to the late game. That's 220 to 400 turns, up to 21 civs plus city-states on Huge maps, and about 1,000 units at peak. These games exercise far more AI and late-game code, and take 1 to 5 hours each.
 - **Modifier matrix:** 25 new Deity games with the same maps, lengths and civ variety (fresh seeds and civ groupings), testing every game option. The Deity matrix only ever changed nine options, so most of LekMod's option-gated code never ran. Here, each of 56 options is set away from its default in exactly two games, 4 or 5 per game. That covers every option LekMod adds (no combat randomness, alternative golden ages, spoils of war, no destructive recapture, AI XP cap, the AI handicap and "gimp" options, tech/scientist/policy saving rules, fast hand, first move, turn timers and more), every base-game option, and sequential and hybrid turns. Options that cancel each other out are never dealt to the same game, and only setup-screen-only options are left out. Each Lekmap game also has five of its map options changed (world age, rainfall, resources, natural wonders and so on).
+- **Team matrix:** 12 Deity games with civs in permanent teams: 2 to 10 teams of 2 to 8 civs, from 6 to 21 civs, on Standard, Large and Huge maps. Team play runs shared-tech, shared-war and team-diplomacy code that free-for-all games never touch. The games also cover always-war, raging barbarians, simultaneous turns, a Medieval start and a mix of Lekmap and base-game map scripts.
 
 From the modifier matrix on, each machine runs its own games: a runner on the Mac (under launchd) and one inside the Windows VM (a scheduled task) plays the matrix locally. It replays any game interrupted by a crash or reboot, and keeps results until the Mac fetches and compares them. So the two machines don't need to stay connected.
 
-## Status (2026-11-27)
+## Status (2026-12-01)
+
+- **Team matrix (Mac build vs Windows CI DLL from the same code): no divergences left.**
+  - **Identical, end to end (9 games).**
+  - **Identical up to a Mac-only crash (2 games):** t07 and t10 hit the Aspyr executable crash described below.
+  - **Diverged, then fixed (1 game):** t11 (16 civs in two teams, Huge Pangaea, raging barbarians) diverged at turn 203, when the AI picked a different attack target. The cause was a LekMod bug in kill yields (`b694eed`, below). Georgia earned 8 more Golden Age points on Windows at turn 149, so its Golden Age started a turn earlier. With the fix, t11 is identical on both machines through turn 220: 7,668 snapshots and 818,190 sync rolls.
 
 - **Modifier matrix (Mac build `5f5cd1b` vs Windows CI DLL from the same code): no divergences.**
   - **Identical, end to end (21 games).** Every snapshot and every sync roll matched: 15.2 million sync rolls across the matrix, up to 1.6 million in a single game.
@@ -124,6 +130,7 @@ From the modifier matrix on, each machine runs its own games: a runner on the Ma
 | `2765ffc`, `4420656` | `getTechInfo(NO_TECH)` from `CvUnit::upgradePrice`, and other unchecked info getters | Same pattern: a harmless read at index -1 on Win32, a crash on 64-bit |
 | `db7c08b` | New Zealand Lua passes `GetOverflowResearch()` as a tech ID | Out-of-bounds write and crash when nothing is being researched |
 | `5f5cd1b` | `CvCityStrategyAI`'s yield deltas are only initialised under `AUI_WARNING_FIXES` (off), and only computed at the start of worker tasking | For a city captured or founded that turn, `ScorePlot` weighs worker builds with heap garbage, so workers choose differently on every machine. Found as g25's divergence: a worker's oil well scored 4× higher on the Mac (zeros) than on Windows (garbage) right after Palmyra captured Edessa. |
+| `b694eed` | `CvUnit::setHasPromotion` rewrites every era flag of the kill-yield promotions on any promotion change, so a later promotion (a level-up, say) clears them. Units with no prerequisite tech (Warriors, Scouts) have era -1, which indexes the flags out of bounds. | Georgia's Tsikhe units (Golden Age points from kills) stop earning anything after their next promotion, on every platform. Only a kill of an era-less unit still paid out, and only where the read at index -1 happened to hit a set bit, as it did on Windows in t11. |
 
 ### Differences between MSVC 2008 and clang, fixed in the Mac build
 
@@ -141,7 +148,7 @@ Two Lekmap issues also turned up, not fixed here:
 
 ## What we're working on
 
-- **Mac-only crash in Aspyr's executable (Deity g02, g12, possibly g06; modifier m02, m12, m23).** This is the main Mac-only crash left, roughly one long game in eight. The game state is identical to Windows right up to it.
+- **Mac-only crash in Aspyr's executable (Deity g02, g12, possibly g06; modifier m02, m12, m23; team t07, t10).** This is the main Mac-only crash left, roughly one long game in eight. The game state is identical to Windows right up to it.
   - It happens in the Mac executable's unit-graphics code, which reacts to the game core's unit events.
   - A unit's animated model (`FGrannyAssetInstance`) is alive and valid, but one pointer in its list of sub-objects (state machines) is off by 2 bytes, so the next virtual call through it crashes.
   - The list's storage is in the engine's own memory pool. The crash reproduces exactly on replay (g12, turn 169), so we're catching the write that corrupts it with a hardware watchpoint.
