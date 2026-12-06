@@ -25795,7 +25795,9 @@ bool CvUnit::GeneratePath(const CvPlot* pToPlot, int iFlags, bool bReuse, int* p
 				if (!pkPlot->isVisible(eTeam))
 				{
 					kNode.SetFlag(CvPathNode::PLOT_INVISIBLE);
-					if (uiIndex < (m_kLastPath.size() - 2))
+					// size() is unsigned: for a one-node path, size() - 2 wrapped and node [1] (past the end) got the flag,
+					// setting bit 1 in whatever the memory pool placed next (on the Mac, an animation's state-machine list).
+					if (uiIndex + 2 < m_kLastPath.size())
 						m_kLastPath[uiIndex + 1].SetFlag(CvPathNode::PLOT_ADJACENT_INVISIBLE);
 
 					// Also determine the destination visibility.  This will be checked in UnitPathTo to see if the destination's visibility has changed and do a re-evaluate again if it has.
