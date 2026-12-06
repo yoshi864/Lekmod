@@ -87,16 +87,20 @@ The goal is a Mac game core that plays **exactly** like the Windows DLL, since m
 
 From the modifier matrix on, each machine runs its own games: a runner on the Mac (under launchd) and one inside the Windows VM (a scheduled task) plays the matrix locally. It replays any game interrupted by a crash or reboot, and keeps results until the Mac fetches and compares them. So the two machines don't need to stay connected.
 
-## Status (2026-12-01)
+## Status (2026-12-07)
+
+- **The Mac's main crash is fixed (`b3c4c6f`).** It was the crash in the executable's unit-graphics code that hit about one long LekMod game in eight. The cause turned out to be an out-of-bounds write in the game core (below), not the executable. All seven games it had crashed (Deity g02 and g12, modifier m02, m12 and m23, team t07 and t10) were replayed with the fix on both machines:
+  - **Every game reached its final turn** on the Mac and on Windows (175 to 300 turns, on Standard and Huge maps).
+  - **Every game is identical** on both machines: every snapshot and every sync roll, 4.79 million sync rolls in all.
 
 - **Team matrix (Mac build vs Windows CI DLL from the same code): no divergences left.**
   - **Identical, end to end (9 games).**
-  - **Identical up to a Mac-only crash (2 games):** t07 and t10 hit the Aspyr executable crash described below.
+  - **Identical up to a Mac-only crash (2 games):** t07 and t10 hit the unit-graphics crash (fixed since: `b3c4c6f`).
   - **Diverged, then fixed (1 game):** t11 (16 civs in two teams, Huge Pangaea, raging barbarians) diverged at turn 203, when the AI picked a different attack target. The cause was a LekMod bug in kill yields (`b694eed`, below). Georgia earned 8 more Golden Age points on Windows at turn 149, so its Golden Age started a turn earlier. With the fix, t11 is identical on both machines through turn 220: 7,668 snapshots and 818,190 sync rolls.
 
 - **Modifier matrix (Mac build `5f5cd1b` vs Windows CI DLL from the same code): no divergences.**
   - **Identical, end to end (21 games).** Every snapshot and every sync roll matched: 15.2 million sync rolls across the matrix, up to 1.6 million in a single game.
-  - **Identical up to a Mac-only crash (4 games):** m02, m12 and m23 hit the Aspyr executable crash described below, and m14 hit a second Mac executable crash in UI drawing (below). Neither is in LekMod's code, and the game state matched Windows right up to each crash.
+  - **Identical up to a Mac-only crash (4 games):** m02, m12 and m23 hit the unit-graphics crash (fixed since: `b3c4c6f`), and m14 hit a crash in the executable's UI drawing (below). The game state matched Windows right up to each crash.
   - **All 56 options** ran in two compared games each, without a single Mac-versus-Windows difference.
 
 - **Matrix-50:** 24 of 25 games identical on Mac and Windows: every snapshot and every sync roll, over 600,000 rolls in all. The 25th (g05) differs because of a Windows-side bug: the Windows DLL itself gives different results for that game depending on stack layout (see `bRandPassed` below). The Mac matches one of the two Windows outcomes.
@@ -105,7 +109,7 @@ From the modifier matrix on, each machine runs its own games: a runner on the Ma
   - **Identical up to a crash (4 games):**
     - g16 hit the build-queue bug on both machines (fixed since: `a48f973`).
     - g11 hit the airlift-city crash on the Mac (fixed since: `fc8a139`).
-    - g02 and g12 hit a Mac-only crash inside Aspyr's executable (under investigation, below).
+    - g02 and g12 hit the Mac-only unit-graphics crash (fixed since: `b3c4c6f`).
   - **Diverged (1 game):** g25 at turn 181, from an uninitialised read on the Windows side. Fixed since (`5f5cd1b`, below): with the fix, g25 is identical on both machines (2,581 snapshots, 200,271 sync rolls, through turn 186).
   - **Also identical up to a stop:**
     - g06 matched for 1.17 million sync rolls, up to a silent Mac exit at turn 291. It didn't reproduce on replay, which played straight past.
@@ -131,6 +135,7 @@ From the modifier matrix on, each machine runs its own games: a runner on the Ma
 | `db7c08b` | New Zealand Lua passes `GetOverflowResearch()` as a tech ID | Out-of-bounds write and crash when nothing is being researched |
 | `5f5cd1b` | `CvCityStrategyAI`'s yield deltas are only initialised under `AUI_WARNING_FIXES` (off), and only computed at the start of worker tasking | For a city captured or founded that turn, `ScorePlot` weighs worker builds with heap garbage, so workers choose differently on every machine. Found as g25's divergence: a worker's oil well scored 4× higher on the Mac (zeros) than on Windows (garbage) right after Palmyra captured Edessa. |
 | `b694eed` | `CvUnit::setHasPromotion` rewrites every era flag of the kill-yield promotions on any promotion change, so a later promotion (a level-up, say) clears them. Units with no prerequisite tech (Warriors, Scouts) have era -1, which indexes the flags out of bounds. | Georgia's Tsikhe units (Golden Age points from kills) stop earning anything after their next promotion, on every platform. Only a kill of an era-less unit still paid out, and only where the read at index -1 happened to hit a set bit, as it did on Windows in t11. |
+| `b3c4c6f` | `CvUnit::GeneratePath` flags the node after an invisible one with `if (uiIndex < (m_kLastPath.size() - 2))`. `size()` is unsigned, so for a one-node path the test wraps and the flag (bit 1) goes past the end of the 16-byte path buffer. Firaxis's code, unchanged in LekMod. | The bit lands in whatever the engine's shared memory pool placed next. On Windows that's usually harmless. On the Mac it's often an animated unit model's list of state machines: one pointer gains 2, and the executable crashes in its unit-graphics code, about one long LekMod game in eight. Found by watching the corrupted pointer with a hardware watchpoint, then confirmed by logging every pool allocation and free in the process. |
 
 ### Differences between MSVC 2008 and clang, fixed in the Mac build
 
@@ -148,16 +153,11 @@ Two Lekmap issues also turned up, not fixed here:
 
 ## What we're working on
 
-- **Mac-only crash in Aspyr's executable (Deity g02, g12, possibly g06; modifier m02, m12, m23; team t07, t10).** This is the main Mac-only crash left, roughly one long game in eight. The game state is identical to Windows right up to it.
-  - It happens in the Mac executable's unit-graphics code, which reacts to the game core's unit events.
-  - A unit's animated model (`FGrannyAssetInstance`) is alive and valid, but one pointer in its list of sub-objects (state machines) is off by 2 bytes, so the next virtual call through it crashes.
-  - The list's storage is in the engine's own memory pool. The crash reproduces exactly on replay (g12, turn 169), so we're catching the write that corrupts it with a hardware watchpoint.
-  - It can't be fixed in LekMod's code unless the game core turns out to trigger it. Otherwise the fix would be a small patch to the Mac executable, like the existing Crossplay Fix patch.
-- **Mac-only UI drawing crash (m14).** The executable's UI renderer collects each frame's draw commands in a fixed-capacity list, and calls `abort()` when the list is full. It happened once, on a Small map with about 840 units, most of them on screen at once.
-- **Are these crashes LekMod's at all?** Neither crash has LekMod's code on the stack: both are in the executable's rendering. To compare, we ran 10 Deity AI games of unmodded Civ V on the Mac (Aspyr's own game core, base-game maps, 6 to 20 civs, the same test setup).
-  - **6 of the 10 crashed** before the end (turns 77 to 217), all at the same instruction in **Aspyr's own game core**. A team lookup for an invalid player index returns no team (-1), and the core then calls into the team slot just before the start of the teams array. LekMod's game core doesn't crash there. By comparison, 4 of 25 modifier-matrix games and 2 of 12 team-matrix games crashed with LekMod.
-  - **Neither executable crash showed up**, but only 4 unmodded games reached the end. That's too few to say whether unmodded games hit them as often as LekMod games do (about one long game in eight).
-  - So unmodded Civ V on macOS is itself unstable in long AI games, but the test doesn't settle where the two executable crashes come from.
+- **Mac-only UI drawing crash (m14).** The executable's UI renderer collects each frame's draw commands in a fixed-capacity list, and calls `abort()` when the list is full. It happened once in a matrix game, on a Small map with about 840 units, most of them on screen at once. Zooming all the way out on a late-game Standard map (g12, turn 171) triggers it too. It's a limit in the executable, not something the game core does wrong; a fix would be a patch to the Mac executable, like the existing Crossplay Fix patch.
+- **Unmodded Civ V on the Mac, for comparison.** We ran Deity AI games without LekMod (base-game civs and maps, 6 to 20 civs, the same test setup), to tell the executable's own problems from LekMod's.
+  - **With Aspyr's game core, 6 of 10 games crashed** before the end (turns 77 to 217), all at the same instruction in Aspyr's core. A team lookup for an invalid player index returns no team (-1), and the core then calls into the team slot just before the start of the teams array.
+  - **With a game core built from Firaxis's SDK source** (same Mac build tooling as LekMod's), **all 20 games reached the end**, including those 10. So those crashes are bugs in Aspyr's build of the game core, which every Mac player has, and LekMod's core doesn't share them.
+  - The unit-graphics crash didn't happen in those 20 games either. Its bug (`b3c4c6f`) is in the unmodded code too, but it needs a one-node path to an invisible plot to be placed just before an animation list, and LekMod's AI evidently reaches that far more often.
 - **Multiplayer:** LAN games between a Mac and a Windows PC on this build, played by hand.
 - **Mac launch failure** ("Failed to Load database"): occasionally a game won't start on the Mac, even with a fresh database cache. It isn't tied to the game setup: g10, m13 and m22 each failed three times in a row, then launched first time when retried.
 
